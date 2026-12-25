@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Драконье Гнездо</title>
+<script src="/sdk.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{font-family:system-ui,-apple-system,sans-serif;background:#150a06;color:#ffdfb8;min-height:100vh;padding:12px;max-width:520px;margin:0 auto;user-select:none;-webkit-user-select:none}
+h3{margin:14px 0 8px;font-size:15px;color:#ffb056}
+button{font:inherit;border:none;border-radius:10px;padding:10px 14px;background:#3a1c0e;color:#ffdfb8;cursor:pointer}
+button:active{transform:scale(.97)}
+button:disabled{opacity:.45;transform:none;cursor:default}
+.hdr{display:flex;justify-content:space-between;align-items:center;padding:8px;background:#2a140b;border-radius:12px;font-weight:600}
+.big{display:block;width:100%;padding:22px;font-size:20px;font-weight:700;background:#7a2f14;border-radius:16px;margin-top:12px}
+#board{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin-top:10px}
+.cell{aspect-ratio:1;font-size:26px;background:#2a140b;border-radius:10px;display:flex;align-items:center;justify-content:center;position:relative;padding:0}
+.cell.sel{outline:3px solid #ffb056;background:#4a2410}
+.cell.gold{outline:2px solid #ffd54a;background:#4a3407}
+.cell .t{position:absolute;top:2px;right:5px;font-size:10px;font-weight:700;color:#a8794a}
+.lock{aspect-ratio:1;border-radius:10px;display:flex;align-items:center;justify-content:center;opacity:.30;font-size:18px;background:#1a0d06}
+.row{display:flex;justify-content:space-between;align-items:center;padding:9px 10px;background:#2a140b;border-radius:10px;margin-top:6px;font-size:14px}
+.buy{background:#8a5a1a;padding:8px 12px;font-size:13px}
+.card{background:#2a140b;border-radius:12px;padding:10px;margin-top:6px}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#432010;padding:10px 16px;border-radius:10px;font-size:14px;opacity:0;transition:opacity .25s;max-width:90%;text-align:center}
+.toast.on{opacity:1}
+.small{font-size:12px;color:#c79a6a}
+.selbar{margin-top:10px;padding:8px 10px;background:#2a140b;border-radius:10px;font-size:14px;min-height:38px}
+</style>
+</head>
+<body>
+<div class="hdr"><span>🐉 Драконье Гнездо</span><span>⭐ <b id="lvl"></b> · 💰 <b id="coins"></b> · <b id="rate"></b>/с</span></div>
+<div class="selbar" id="selInfo"></div>
+<div id="board"></div>
+<button class="big" id="bigBtn" data-act="egg"></button>
+<h3>🛒 Гнездовье</h3>
+<div id="shop"></div>
+<h3>📜 Статистика</h3>
+<div id="stats"></div>
+<h3>🌟 Легия драконов</h3>
+<div id="legend"></div>
+<h3>🎁 Ежедневка</h3>
+<div id="daily"></div>
+<h3>📋 Задания дня</h3>
+<div id="quests"></div>
+<h3>🏆 Ачивки</h3>
+<div id="ach"></div>
+<h3>📺 Бонусы</h3>
+<div id="bonus"></div>
+<h3>🛍 Товары</h3>
+<div id="iap"></div>
+<h3>🎮 Ещё игры</h3>
+<div id="xpromo"></div>
+<h3>⚙️ Прочее</h3>
+<button data-act="reset" id="resetBtn">🗑 Сброс прогресса</button>
+<div class="toast" id="toast"></div>
+<script>
+var VER='0.5.0';
+/* Драконы: 11 тиров. r — доход в 💰/с (у яйца 0). */
+var DRG={
+ 1:{n:'Яйцо дракона',e:'🥚',r:0},
+ 2:{n:'Дракончик',e:'🦎',r:1},
+ 3:{n:'Дракон',e:'🐉',r:4},
+ 4:{n:'Огненный дракон',e:'🔥',r:16},
+ 5:{n:'Ледяной дракон',e:'❄️',r:64},
+ 6:{n:'Громовой дракон',e:'⚡',r:250},
+ 7:{n:'Теневой дракон',e:'🌑',r:1000},
+ 8:{n:'Кристальный дракон',e:'💎',r:4000},
+ 9:{n:'Звёздный дракон',e:'🌟',r:16000},
+ 10:{n:'Кометный дракон',e:'☄️',r:65000},
+ 11:{n:'Древний дракон',e:'🐲',r:260000}
+};
+var MAXT=11, COLS=5, ROWS_MAX=6, CELLS=COLS*ROWS_MAX;
+var EXT=[100,1200,15000];       /* цена секции (+5 мест) для rows 4/5/6 */
+var EGG_BASE=10, EGG_K=1.12;    /* цена яйца растёт от числа купленных */
+var SELL_K=30;                  /* продажа = 30с дохода (яйцо 2💰) */
+var OFFLINE_MAX=7200;           /* кап офлайн-дохода, сек */
+var SAVE_KEY='dnSave', TPS=250, LASTRESET=0;
+/* v0.4.0: престиж «Легия драконов» и редкие золотые яйца */
+var PREST_MIN=1000000, LASTPREST=0, GOLD_P=0.02;
+var SEL=null, LASTS=0, TOAST={m:'',at:0}, TPI=null;
+/* v0.2.0: покупки, бонусы за рекламу, межстраничная реклама */
+var IAPL=['noads','x2gold','starter'];
+var IAPN={
+ noads:{n:'Убрать рекламу',d:'Без полноэкранной рекламы и баннера'},
+ x2gold:{n:'Золотая чешуя',d:'Доход драконов ×2 навсегда'},
+ starter:{n:'Набор драконовода',d:'+5000💰 и 3 яйца сразу'}
+};
+var BOOST_MS=30*60000, BOOST_MAX=3;
+var FS={last:0}, ISCD=90000;
+var VK_TRIES=0, YA_TRIES=0;
+/* v0.3.0: прогрессия — задания, ачивки */
+var QS={
+ m:{t:'Сделать 5 слияний',g:5,c:150,x:100},
+ e:{t:'Взять 4 яйца',g:4,c:100,x:150},
+ s:{t:'Продать на 300💰',g:300,c:200,x:150}
+};
+var QK=['m','e','s'];
+var ACH=[
+ {id:'first',n:'Первое слияние',c:function(){ return S.merged>=1; }},
+ {id:'m50',n:'Драконолог',c:function(){ return S.merged>=50; }},
+ {id:'m500',n:'Мастер эволюции',c:function(){ return S.merged>=500; }},
+ {id:'t4',n:'Огонь в гнезде',c:function(){ return S.best>=4; }},
+ {id:'t8',n:'Кристаллы поют',c:function(){ return S.best>=8; }},
+ {id:'t11',n:'Древний пробудился',c:function(){ return S.best>=11; }},
+ {id:'all',n:'Полный альбом',c:function(){ return cntAll(); }},
+ {id:'full',n:'Великое гнездо',c:function(){ return S.rows>=ROWS_MAX; }},
+ {id:'e1k',n:'Первая тысяча',c:function(){ return S.earned>=1000; }},
+ {id:'e100k',n:'Золотая пещера',c:function(){ return S.earned>=100000; }},
+ {id:'lvl5',n:'Драконовод',c:function(){ return S.lvl>=5; }},
+ {id:'d7',n:'Верность драконов',c:function(){ return S.daily.streak>=7; }},
+ {id:'p1',n:'Легия драконов',c:function(){ return S.prest>=1; }},
+ {id:'p5',n:'Ветеран легии',c:function(){ return S.prest>=5; }},
+ {id:'r10',n:'Хранитель реликвий',c:function(){ return S.relics>=10; }},
+ {id:'g1',n:'Золотая удача',c:function(){ return S.golds>=1; }}
+];
+function cntAll(){ var t; for(t=2;t<=MAXT;t++){ if(!(S.cnt[t]>0)){ return false; } } return true; }
+function xpToNext(l){ return Math.round(150*Math.pow(l,1.6)); }
+function checkLvl(){
+ var up=false;
+ while(S.xp>=xpToNext(S.lvl)){ S.xp-=xpToNext(S.lvl); S.lvl++; up=true; }
+ if(up){ toast('⭐ Уровень '+S.lvl+'!'); }
+ return up;
+}
+function qProg(id,amt){
+ if(!QS[id]||S.qd[id]){ return false; }
+ S.q[id]=Math.min(S.q[id]+amt,QS[id].g);
+ if(S.q[id]>=QS[id].g){
+  S.qd[id]=true;
+  S.coins+=QS[id].c; S.xp+=QS[id].x; checkLvl();
+  toast('📋 Задание выполнено: +'+QS[id].c+'💰 и +'+QS[id].x+' опыта!');
+  return true;
+ }
+ return false;
+}
+function checkDaily(){
+ var today=dayKey(now());
+ if(S.daily.day!==today){
+  S.daily.day=today; S.daily.claimed=false;
+  S.q={m:0,e:0,s:0}; S.qd={};
+ }
+}
+function achCheck(){
+ var got=false,i;
+ for(i=0;i<ACH.length;i++){
+  if(S.ach[ACH[i].id]!==true&&ACH[i].c()){ S.ach[ACH[i].id]=true; got=true; toast('🏆 '+ACH[i].n); }
+ }
+ return got;
+}
+function doDaily(){
+ checkDaily();
+ if(S.daily.claimed){ toast('Ежедневка уже забрана'); render(); return false; }
+ var today=dayKey(now());
+ S.daily.streak=(S.daily.last===today-1)?S.daily.streak+1:1;
+ S.daily.last=today; S.daily.claimed=true;
+ var mult=1+Math.min(S.daily.streak-1,7)/6;
+ var r=Math.round(50*Math.pow(S.lvl,1.15)*mult);
+ var x=Math.round(r*0.7);
+ S.coins+=r; S.xp+=x; checkLvl();
+ toast('🎁 Ежедневка: +'+r+'💰 и +'+x+' опыта! (серия '+S.daily.streak+')');
+ save(); render();
+ return true;
+}
+
+function now(){ return Date.now(); }
+function dayKey(t){ return Math.floor(t/86400000); }
+function toast(m){ TOAST={m:m,at:now()}; var el=typeof document!=='undefined'?document.getElementById('toast'):null; if(el){ el.textContent=m; el.classList.add('on'); } }
+
+function newState(){
+ return {
+  v:4, coins:20, cells:(function(){ var a=[],i; for(i=0;i<CELLS;i++){ a.push(0); } a[0]=1; return a; })(),
+  rows:3, eggs:0, merged:0, best:1, earned:0, iap:{}, boost:{until:0,day:0,n:0},
+  lvl:1, xp:0, daily:{day:0,last:0,streak:0,claimed:false},
+  q:{m:0,e:0,s:0}, qd:{}, ach:{}, cnt:{}, relics:0, prest:0, golds:0,
+  gld:(function(){ var a=[],i; for(i=0;i<CELLS;i++){ a.push(false); } return a; })(), lastSeen:0
+};
+}
+function num(v,d,mn,mx){ v=+v; if(!isFinite(v)){ return d; } if(v<mn){ return mn; } if(v>mx){ return mx; } return v; }
+function numi(v,d,mn,mx){ return Math.floor(num(v,d,mn,mx)); }
+
+function sanitize(st){
+ var d=newState(), i;
+ if(!st||typeof st!=='object'){ return d; }
+ for(i=0;i<CELLS;i++){
+  d.cells[i]=(st.cells&&typeof st.cells==='object'&&typeof st.cells.length==='number'&&i<st.cells.length)?numi(st.cells[i],0,0,MAXT):0;
+ }
+ d.rows=numi(st.rows,3,3,ROWS_MAX);
+ d.coins=num(st.coins,20,0,1e15);
+ d.eggs=numi(st.eggs,0,0,1e9);
+ d.merged=numi(st.merged,0,0,1e9);
+ d.best=numi(st.best,1,1,MAXT);
+ d.earned=num(st.earned,0,0,1e15);
+ d.lastSeen=numi(st.lastSeen,0,0,1e15);
+ d.relics=numi(st.relics,0,0,99999);
+ d.prest=numi(st.prest,0,0,9999);
+ d.golds=numi(st.golds,0,0,1e9);
+ if(st.gld&&typeof st.gld==='object'&&typeof st.gld.length==='number'){
+  for(i=0;i<CELLS&&i<st.gld.length;i++){ d.gld[i]=st.gld[i]===true&&d.cells[i]>0; }
+ }
+ if(st.iap&&typeof st.iap==='object'){
+  var k;
+  for(k=0;k<IAPL.length;k++){ if(st.iap[IAPL[k]]===true){ d.iap[IAPL[k]]=true; } }
+ }
+ if(st.boost&&typeof st.boost==='object'){
+  d.boost={
+   until:num(st.boost.until,0,0,1e15),
+   day:num(st.boost.day,0,0,1e12),
+   n:num(st.boost.n,0,0,BOOST_MAX)
+  };
+ }
+ d.lvl=numi(st.lvl,1,1,9999);
+ d.xp=num(st.xp,0,0,1e15);
+ if(st.daily&&typeof st.daily==='object'){
+  d.daily={
+   day:numi(st.daily.day,0,0,1e12),
+   last:numi(st.daily.last,0,0,1e12),
+   streak:numi(st.daily.streak,0,0,9999),
+   claimed:st.daily.claimed===true
+  };
+ }
+ if(st.q&&typeof st.q==='object'){
+  d.q={ m:num(st.q.m,0,0,QS.m.g), e:num(st.q.e,0,0,QS.e.g), s:num(st.q.s,0,0,QS.s.g) };
+ }
+ if(st.qd&&typeof st.qd==='object'){
+  var qk;
+  for(qk in QS){ if(st.qd[qk]===true){ d.qd[qk]=true; } }
+ }
+ if(st.ach&&typeof st.ach==='object'){
+  var ai;
+  for(ai=0;ai<ACH.length;ai++){ if(st.ach[ACH[ai].id]===true){ d.ach[ACH[ai].id]=true; } }
+ }
+ if(st.cnt&&typeof st.cnt==='object'){
+  var ci;
+  for(ci=2;ci<=MAXT;ci++){
+   if(isFinite(+st.cnt[ci])&&+st.cnt[ci]>0){ d.cnt[ci]=numi(st.cnt[ci],0,0,1e9); }
+  }
+ }
+ return d;
+}
+
+function save(){
+ S.lastSeen=now();
+ try{ if(typeof localStorage!=='undefined'){ localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } }catch(e){}
+ vkCloudSave(); yaCloudSave();
+}
+function load(){
+ var raw=null;
+ try{ if(typeof localStorage!=='undefined'){ raw=localStorage.getItem(SAVE_KEY); } }catch(e){}
+ if(!raw){ S=newState(); LASTS=now(); return; }
+ var j=null;
+ try{ j=JSON.parse(raw); }catch(e){}
+ S=sanitize(j);
+ checkDaily();
+ LASTS=now();
+ /* офлайн-доход с капа */
+ if(S.lastSeen>0){
+  var dt=Math.min((now()-S.lastSeen)/1000,OFFLINE_MAX);
+  var inc=rate()*dt;
+  if(inc>=1){
+   S.coins+=inc; S.earned+=inc;
+   toast('Пока тебя не было: +'+Math.floor(inc)+'💰');
+  }
+ }
+}
+
+/* ===== Множители дохода (v0.2.0) ===== */
+function iapMult(){ return (S&&S.iap&&S.iap.x2gold===true)?2:1; }
+function boostMult(){ return (S&&S.boost&&now()<S.boost.until)?2:1; }
+function relicMult(){ return 1+0.1*((S&&S.relics)||0); }
+function incMult(){ return iapMult()*boostMult()*relicMult(); }
+
+/* ===== Экономика ===== */
+function eggCost(){ return Math.round(EGG_BASE*Math.pow(EGG_K,S.eggs)); }
+function sellVal(t,g){ return t<=1?2:Math.round(DRG[t].r*(g===true?5:1)*SELL_K); }
+function unlockN(){ return S.rows*COLS; }
+function freeCell(){ var i,n=unlockN(); for(i=0;i<n;i++){ if(S.cells[i]===0){ return i; } } return -1; }
+function rate(){ var t=0,i; for(i=0;i<CELLS;i++){ if(S.cells[i]>1){ t+=DRG[S.cells[i]].r*(S.gld[i]===true?5:1); } } return t*incMult(); }
+
+function sync(){
+ var t=now();
+ checkDaily();
+ if(!VK.ready&&VK_TRIES<60&&vkDetect()){ VK_TRIES++; vkInit(); }
+ if(!YA.ready&&YA_TRIES<60&&yaDetect()){ YA_TRIES++; yaInit(); }
+ if(TOAST&&t-TOAST.at>2600){ var el=typeof document!=='undefined'?document.getElementById('toast'):null; if(el){ el.classList.remove('on'); } }
+ var dt=Math.max(0,(t-LASTS)/1000);
+ if(dt>0){ var inc=rate()*dt; S.coins+=inc; S.earned+=inc; }
+ LASTS=t;
+}
+
+/* ===== Награды за рекламу (v0.2.0) ===== */
+function grantAd(id){
+ if(id==='boost'){
+  var today=dayKey(now());
+  if(S.boost.day!==today){ S.boost={until:0,day:today,n:0}; }
+  if(S.boost.n>=BOOST_MAX){ toast('Лимит буста на сегодня'); render(); return false; }
+  S.boost.until=now()+BOOST_MS; S.boost.n++;
+  toast('📺 ×2 доход на 30 минут!');
+  save(); render(); return true;
+ }
+ if(id==='egg'){
+  var f=freeCell();
+  if(f<0){ toast('Гнездо полно — сливай драконов!'); render(); return false; }
+  var g=placeEgg(f);
+  toast(g?'✨ Золотое бесплатное яйцо!':'🥚 Бесплатное яйцо!');
+  save(); render(); return true;
+ }
+ if(id==='hour'){
+  var v=Math.round(rate()*3600);
+  if(v<1){ toast('Сначала вырасти дракона'); render(); return false; }
+  S.coins+=v; S.earned+=v;
+  toast('⏩ +'+v+'💰 (доход за час)');
+  save(); render(); return true;
+ }
+ return false;
+}
+
+/* ===== VK Bridge ===== */
+var VK={ready:false,bridge:null,advBusy:false,saveAt:0,script:false};
+function vkDetect(){
+ if(typeof location==='undefined'){ return false; }
+ var q=location.search||'';
+ return q.indexOf('vk_apps=')>=0 || q.indexOf('vk_app_id=')>=0;
+}
+function vkInit(){
+ if(VK.script||VK.ready||!vkDetect()){ return; }
+ if(typeof document==='undefined'||!document.createElement||!document.head){ return; }
+ VK.script=true;
+ var sc=document.createElement('script');
+ sc.src='https://unpkg.com/@vkontakte/vk-bridge/dist/browser.min.js';
+ sc.onload=function(){
+  if(typeof vkBridge!=='undefined'&&vkBridge&&vkBridge.send){
+   VK.bridge=vkBridge;
+   VK.bridge.send('VKWebAppInit').then(function(){ VK.ready=true; vkCloudLoad(); },function(){ VK.script=false; });
+  } else { VK.script=false; }
+ };
+ sc.onerror=function(){ VK.script=false; };
+ document.head.appendChild(sc);
+}
+function vkCloudLoad(){
+ if(!VK.ready||!VK.bridge){ return; }
+ VK.bridge.send('VKWebAppStorageGet',{keys:[SAVE_KEY]}).then(function(r){
+  try{
+   if(r&&r.keys&&r.keys.length&&typeof r.keys[0].value==='string'&&r.keys[0].value){
+    var s2=sanitize(JSON.parse(r.keys[0].value));
+    if(s2&&S&&s2.lastSeen>S.lastSeen){ S=s2; render(); }
+   }
+  }catch(e){}
+ },function(){});
+}
+function vkCloudSave(force){
+ if(!VK.ready||!VK.bridge){ return; }
+ var t=now();
+ if(!force&&t-VK.saveAt<30000){ return; }
+ VK.saveAt=t;
+ VK.bridge.send('VKWebAppStorageSet',{key:SAVE_KEY,value:JSON.stringify(S)}).then(function(){},function(){ VK.saveAt=t-25000; });
+}
+function vkShowAd(id){
+ if(VK.advBusy||!VK.ready||!VK.bridge){ return; }
+ VK.advBusy=true;
+ VK.bridge.send('VKWebAppShowNativeAds',{ad_format:'reward'}).then(function(r){
+  VK.advBusy=false;
+  if(r&&r.result===true){ grantAd(id); }
+ },function(){ VK.advBusy=false; });
+}
+
+/* ===== Telegram Mini App (лениво, паттерн Кузни/Глубоководья) ===== */
+var TG={ok:false,wa:null,script:false};
+function tgDetect(){
+ if(typeof location==='undefined'||!location){ return false; }
+ var q=String(location.search||'')+'&'+String(location.hash||'').replace(/^#/,'');
+ return q.indexOf('tgWebAppData=')>=0||q.indexOf('tgWebAppVersion=')>=0;
+}
+function tgInit(){
+ if(TG.script||!tgDetect()){ return; }
+ if(typeof document==='undefined'||!document.createElement||!(document.head||document.body)){ return; }
+ TG.script=true;
+ var sc=document.createElement('script');
+ sc.src='https://telegram.org/js/telegram-web-app.js';
+ sc.onload=function(){
+  try{
+   var wa=(typeof globalThis!=='undefined'&&globalThis.Telegram&&globalThis.Telegram.WebApp)?globalThis.Telegram.WebApp:null;
+   if(!wa){ return; }
+   TG.wa=wa; TG.ok=true;
+   if(wa.ready){ try{ wa.ready(); }catch(e1){} }
+   if(wa.expand){ try{ wa.expand(); }catch(e2){} }
+  }catch(e){}
+ };
+ (document.head||document.body).appendChild(sc);
+}
+
+/* ===== Telegram Stars (XTR, v0.5.0): invoice-ссылки, openInvoice, подсказка @premiumbot ===== */
+var TGI={noads:'https://t.me/$7BVEYVSHcEmhGAAAcQzUSTBVLjY',x2gold:'https://t.me/$OsY8_lSHcEmiGAAAARDTDMfeJtU',starter:'https://t.me/$xRUbyVSHcEmjGAAAQtKVxHIidPM'};
+var TGP={noads:75,x2gold:100,starter:50};
+function tgBuy(id){
+ var iid=String(id);
+ if(IAPL.indexOf(iid)<0||!TGI[iid]){ return; }
+ if(S.iap[iid]===true){ toast('Уже куплено ✅'); render(); return; }
+ if(!TG.ok||!TG.wa||!TG.wa.openInvoice){ toast('Покупки доступны в Telegram'); render(); return; }
+ try{
+  TG.wa.openInvoice(TGI[iid],function(status){
+   if(status==='paid'){ grantIap(iid); }
+   else if(status==='failed'){ toast('Покупка не удалась. Пополнить Stars: @premiumbot /stars'); render(); }
+   else if(status==='cancelled'){ toast('Покупка отменена. Пополнить Stars: @premiumbot /stars'); render(); }
+  });
+ }catch(e){ toast('Покупки недоступны'); render(); }
+}
+
+/* ===== Кросс-промо портфеля ===== */
+var XP_SELF='dn';
+var XPROMO=[
+ {id:'gf',e:'🔨',n:'Гномья Кузня',d:'Куй изделия и богатей',u:'https://vk.ru/app54993836',vk:54993836,tg:'wainove_forge_bot'},
+ {id:'fm',e:'🚜',n:'Иди-Ферма',d:'Сей, собирай, закатывай банки',u:'https://vk.ru/app54993841',vk:54993841,tg:'wainove_farm_bot'},
+ {id:'ds',e:'🌊',n:'Глубоководье',d:'Кликер-рыбалка с подсечкой',u:'https://wainove.github.io/deep-sea-app/',vk:0,tg:'wainove_sea_bot'},
+ {id:'am',e:'⛏️',n:'Астро-Шахтёр',d:'Космическая шахта-кликер',u:'https://vk.ru/app54989225',vk:54989225,tg:''},
+ {id:'sb',e:'🛡️',n:'Звёздный Бастион',d:'Оборона базы с ИИ-напарником',u:'',vk:0,tg:''}
+];
+function xpList(){
+ var r=[],i;
+ for(i=0;i<XPROMO.length;i++){
+  var g=XPROMO[i];
+  if(g.id!==XP_SELF&&(g.u||g.vk||g.tg)){ r.push(g); }
+ }
+ return r;
+}
+function xpTgOpen(u){
+ var tu='https://t.me/'+u;
+ try{
+  if(TG.wa&&TG.wa.openLink){ TG.wa.openLink(tu); return true; }
+ }catch(e){}
+ if(typeof window!=='undefined'&&window.open){ window.open(tu,'_blank'); return true; }
+ return false;
+}
+function xpOpen(i){
+ var l=xpList();
+ if(!(isFinite(i)&&i>=0&&i<l.length)){ return false; }
+ var g=l[i];
+ try{
+  if(g.vk&&VK.ready&&VK.bridge){ VK.bridge.send('VKWebAppOpenApp',{app_id:g.vk}).catch(function(){}); return true; }
+  if(g.tg&&tgDetect()){ return xpTgOpen(g.tg); }
+  if(g.u&&typeof window!=='undefined'&&window.open){ window.open(g.u,'_blank'); return true; }
+ }catch(e){}
+ return false;
+}
+function xpHtml(){
+ var l=xpList(),out='',i;
+ for(i=0;i<l.length;i++){
+  var g=l[i];
+  out+='<div class="row"><span>'+g.e+' <b>'+g.n+'</b> <span class="small">'+g.d+'</span></span><button class="buy" data-act="xp" data-id="'+i+'">Играть</button></div>';
+ }
+ return out;
+}
+
+/* ===== Yandex Games SDK ===== */
+var YA={ready:false,ysdk:null,player:null,advBusy:false,saveAt:0,script:false,lang:'ru',got:false}, YA_TRIES=0;
+function yaDetect(){
+ if(vkDetect()){ return false; }
+ if(tgDetect()){ return false; }
+ if(typeof YaGames!=='undefined'){ return true; }
+ if(typeof location==='undefined'){ return false; }
+ if(location.protocol==='http:'||location.protocol==='https:'){ return true; }
+ return false;
+}
+function yaInit(){
+ if(YA.script||YA.ready||!yaDetect()){ return; }
+ if(typeof YaGames!=='undefined'&&YaGames.init){ yaSdkReady(); return; }
+ if(typeof document==='undefined'||!document.createElement||!document.head){ return; }
+ YA.script=true;
+ var sc=document.createElement('script');
+ sc.src='/sdk.js';
+ sc.onload=function(){ if(typeof YaGames!=='undefined'&&YaGames.init){ yaSdkReady(); } else { YA.script=false; } };
+ sc.onerror=function(){ YA.script=false; };
+ document.head.appendChild(sc);
+}
+function yaSdkReady(){
+ YaGames.init().then(function(ys){
+  YA.ysdk=ys; YA.ready=true;
+  try{ if(ys.environment&&ys.environment.i18n&&ys.environment.i18n.lang){ YA.lang=String(ys.environment.i18n.lang).slice(0,2); } }catch(e){}
+  if(YA.lang!=='ru'){ toast('Игра доступна на русском языке'); }
+  yaCloudLoad();
+  try{
+   if(ys.features&&ys.features.LoadingAPI&&ys.features.LoadingAPI.ready){ ys.features.LoadingAPI.ready(); }
+   if(ys.features&&ys.features.GameplayAPI&&ys.features.GameplayAPI.start){ ys.features.GameplayAPI.start(); }
+  }catch(e){}
+  try{
+   if(typeof document!=='undefined'&&typeof document.addEventListener==='function'){
+    document.addEventListener('visibilitychange',function(){
+     try{
+      var g=YA.ysdk&&YA.ysdk.features&&YA.ysdk.features.GameplayAPI;
+      if(!g){ return; }
+      if(document.hidden){ g.stop(); } else { g.start(); }
+     }catch(e){}
+    });
+   }
+  }catch(e){}
+  yaBanner();
+ },function(){ YA.script=false; });
+}
+function yaCloudLoad(){
+ if(!YA.ready||!YA.ysdk){ return; }
+ try{
+  YA.ysdk.getPlayer().then(function(p){
+   YA.player=p;
+   try{
+    p.getData([SAVE_KEY]).then(function(d){
+     if(d&&d[SAVE_KEY]){
+      var st=d[SAVE_KEY];
+      if(typeof st==='string'){ st=JSON.parse(st); }
+      var s2=sanitize(st);
+      if(s2&&S&&s2.lastSeen>S.lastSeen){ S=s2; render(); }
+     }
+    },function(){});
+   }catch(e){}
+  },function(){});
+ }catch(e){}
+}
+function yaCloudSave(force){
+ if(!YA.ready||!YA.player){ return; }
+ var t=now();
+ if(!force&&t-YA.saveAt<30000){ return; }
+ YA.saveAt=t;
+ try{
+  var o={}; o[SAVE_KEY]=JSON.stringify(S);
+  YA.player.setData(o).then(function(){},function(){ YA.saveAt=t-25000; });
+ }catch(e){ YA.saveAt=t-25000; }
+}
+function yaShowAd(id){
+ if(YA.advBusy||!YA.ready||!YA.ysdk){ return; }
+ YA.advBusy=true;
+ YA.got=false;
+ try{
+  YA.ysdk.adv.showRewardedVideo({callbacks:{
+   onRewarded:function(){ YA.got=true; },
+   onClose:function(){ YA.advBusy=false; if(YA.got){ YA.got=false; grantAd(id); } },
+   onError:function(){ YA.advBusy=false; YA.got=false; }
+  }});
+ }catch(e){ YA.advBusy=false; }
+}
+function noAds(){ return !!(S&&S.iap&&S.iap.noads===true); }
+function interstit(){
+ if(noAds()){ return 'noads'; }
+ var t=now();
+ if(t-FS.last<ISCD){ return 'cooldown'; }
+ if(!YA.ready||!YA.ysdk){ return 'nosdk'; }
+ FS.last=t;
+ try{
+  YA.ysdk.adv.showFullscreenAdv({callbacks:{
+   onOpen:function(){}, onClose:function(){}, onError:function(){}
+  }});
+ }catch(e){}
+ return 'shown';
+}
+function yaBanner(){
+ try{
+  if(!YA.ready||!YA.ysdk||!YA.ysdk.adv){ return; }
+  if(noAds()){ YA.ysdk.adv.hideBannerAdv(); return; }
+  YA.ysdk.adv.showBannerAdv();
+ }catch(e){}
+}
+function grantIap(id){
+ if(IAPL.indexOf(id)<0){ return false; }
+ if(S.iap[id]===true){ return true; }
+ S.iap[id]=true;
+ if(id==='starter'){
+  S.coins+=5000;
+  var k, gg=0;
+  for(k=0;k<3;k++){ var f=freeCell(); if(f>=0){ if(placeEgg(f)){ gg++; } } }
+  toast('🛒 Набор драконовода: +5000💰 и 3 яйца!'+(gg>0?' (✨×'+gg+')':''));
+ }
+ if(id==='noads'){ yaBanner(); }
+ save(); render();
+ return true;
+}
+function yaBuy(id){
+ if(IAPL.indexOf(id)<0){ return; }
+ if(S.iap[id]===true){ toast('Уже куплено ✅'); render(); return; }
+ if(!YA.ready||!YA.ysdk){ toast('Покупки доступны в Яндекс Играх'); render(); return; }
+ try{
+  YA.ysdk.getPayments({signed:false}).then(function(ps){
+   ps.purchase({id:id}).then(function(p){
+    try{
+     if(p&&p.productID&&p.purchaseToken){ grantIap(id); try{ ps.consumePurchase(p.purchaseToken); }catch(e2){} return; }
+    }catch(e3){}
+    grantIap(id);
+   },function(){ toast('Покупка не завершена'); render(); });
+  },function(){ toast('Покупки недоступны'); render(); });
+ }catch(e){ toast('Покупки недоступны'); render(); }
+}
+
+/* ===== Действия ===== */
+function placeEgg(f){
+ S.cells[f]=1;
+ if(Math.random()<GOLD_P){ S.gld[f]=true; S.golds++; return true; }
+ return false;
+}
+function eggTake(){
+ var cost=eggCost();
+ if(freeCell()<0){ toast('Гнездо полно — сливай драконов!'); render(); return; }
+ if(S.coins<cost){ toast('Не хватает золота'); render(); return; }
+ var f=freeCell();
+ S.coins-=cost; S.eggs++;
+ var g=placeEgg(f);
+ qProg('e',1);
+ toast(g?'✨ Золотое яйцо в гнезде!':'🥚 Яйцо в гнезде');
+ save(); render();
+}
+
+function cellTap(i){
+ if(!(i>=0&&i<CELLS)){ return; }
+ if(i>=unlockN()){ toast('Эта секция гнезда закрыта'); return; }
+ var c=S.cells;
+ if(SEL===null){ if(c[i]>0){ SEL=i; render(); } return; }
+ if(SEL===i){ SEL=null; render(); return; }
+ var a=c[SEL], b=c[i];
+ if(b===0){ c[i]=a; c[SEL]=0; S.gld[i]=S.gld[SEL]===true; S.gld[SEL]=false; SEL=null; }
+ else if(a===b){
+  if(a<MAXT){
+   var ng=S.gld[i]===true||S.gld[SEL]===true;
+   S.gld[SEL]=false;
+   c[SEL]=0; c[i]=a+1; S.merged++; SEL=null;
+   S.gld[i]=ng;
+   S.cnt[a+1]=(S.cnt[a+1]||0)+1;
+   if(a+1>S.best){ S.best=a+1; }
+   S.xp+=(a+1)*(a+1); checkLvl();
+   qProg('m',1);
+   toast((ng?'✨ Золотое слияние! ':'Слияние! ')+DRG[a+1].e+' '+DRG[a+1].n+(DRG[a+1].r>0?' ('+(ng?DRG[a+1].r*5:DRG[a+1].r)+'💰/с)':''));
+  } else { SEL=i; toast('🐲 Древний дракон — вершина эволюции'); }
+ }
+ else { c[i]=a; c[SEL]=b; var ga=S.gld[i]===true; S.gld[i]=S.gld[SEL]===true; S.gld[SEL]=ga; SEL=i; }
+ save(); render();
+}
+
+function sellSel(){
+ if(SEL===null||S.cells[SEL]===0){ toast('Сначала выбери яйцо или дракона'); render(); return; }
+ var t=S.cells[SEL], g=S.gld[SEL]===true, v=sellVal(t,g);
+ S.coins+=v; S.earned+=v; S.cells[SEL]=0; S.gld[SEL]=false; SEL=null;
+ S.xp+=v; checkLvl(); qProg('s',v);
+ toast('Продано: '+(g?'✨':'')+DRG[t].e+' '+DRG[t].n+' +'+v+'💰');
+ save(); render(); interstit();
+}
+
+function buyExt(){
+ if(S.rows>=ROWS_MAX){ toast('Гнездо уже максимально'); render(); return; }
+ var cost=EXT[S.rows-3];
+ if(S.coins<cost){ toast('Не хватает золота'); render(); return; }
+ S.coins-=cost; S.rows++;
+ toast('🪺 Гнездо расширено! Новая секция открыта');
+ save(); render(); interstit();
+}
+
+function doReset(){
+ if(now()-LASTRESET<3000){
+  var keepIap=S.iap; S=newState(); S.iap=keepIap; SEL=null; LASTS=now(); LASTRESET=0;
+  save(); render();
+  toast('Гнездо очищено — новая династия!');
+ } else {
+  LASTRESET=now();
+  toast('Нажми ещё раз, чтобы подтвердить сброс');
+ }
+}
+
+/* ===== Престиж «Легия драконов» (v0.4.0) ===== */
+function doPrestige(){
+ if(S.earned<PREST_MIN){ toast('Нужно заработать 1 000 000💰 за сезон'); render(); return false; }
+ var t=now();
+ if(t-LASTPREST<5000){
+  var nw=Math.floor(Math.sqrt(S.earned/PREST_MIN));
+  var keep={ach:S.ach,cnt:S.cnt,daily:S.daily,golds:S.golds,
+   relics:S.relics+nw,prest:S.prest+1,iap:S.iap};
+  S=Object.assign(newState(),keep);
+  LASTPREST=0; SEL=null; LASTS=now(); save();
+  toast('🐉 Легия драконов! +'+nw+' реликвий (всего '+S.relics+')');
+  render();
+  interstit();
+  return true;
+ }
+ LASTPREST=t;
+ toast('Нажми ещё раз: драконы улетят в легию, сезон обнулится!');
+ render();
+ return false;
+}
+
+/* ===== Рендер ===== */
+function selHtml(){
+ if(SEL===null||S.cells[SEL]===0){
+  return '<span class="small">Тапни яйцо/дракона, затем свободную клетку — перенос; двух одинаковых — слияние.</span>';
+ }
+ var t=S.cells[SEL], g=S.gld[SEL]===true;
+ return '<div class="row" style="margin:0"><span>'+(g?'✨ ':'')+DRG[t].e+' <b>'+DRG[t].n+'</b>'+(g?' <span class="small">золотой: ×5 доход</span>':'')+(DRG[t].r>0?' <span class="small">'+DRG[t].r*(g?5:1)+'💰/с</span>':'')+'</span><button class="buy" data-act="sellSel">💰 '+sellVal(t,g)+'</button></div>';
+}
+function boardHtml(){
+ var out='',i,n=unlockN();
+ for(i=0;i<CELLS;i++){
+  if(i>=n){ out+='<div class="lock">🔒</div>'; continue; }
+  var t=S.cells[i], g=S.gld[i]===true;
+  out+='<button class="cell'+(SEL===i?' sel':'')+(g?' gold':'')+'" data-act="cell" data-id="'+i+'">'+(t>0?(g?'✨':'')+DRG[t].e+'<span class="t">'+t+'</span>':'')+'</button>';
+ }
+ return out;
+}
+function shopHtml(){
+ if(S.rows>=ROWS_MAX){ return '<div class="small">Гнездо максимально расширено</div>'; }
+ var cost=EXT[S.rows-3];
+ return '<div class="row"><span>🪺 Новая секция <span class="small">(+5 мест, всего '+S.rows+'×5='+unlockN()+')</span></span><button class="buy" data-act="ext">'+cost+'💰</button></div>';
+}
+function statsHtml(){
+ return '<div class="row"><span>🥚 Яиц взято: <b>'+S.eggs+'</b></span><span>🔀 Слияний: <b>'+S.merged+'</b></span></div>'
+  +'<div class="row"><span>👑 Лучший: '+DRG[S.best].e+' '+DRG[S.best].n+'</span><span>💰 Заработано: <b>'+Math.floor(S.earned)+'</b></span></div>'
+  +'<div class="row"><span>✨ Золотых яиц: <b>'+S.golds+'</b></span><span>🌟 Реликвий: <b>'+S.relics+'</b></span></div>';
+}
+function legendHtml(){
+ var can=S.earned>=PREST_MIN;
+ var nw=Math.floor(Math.sqrt(S.earned/PREST_MIN));
+ var out='<div class="row"><span>🌟 Реликвии: <b>'+S.relics+'</b> <span class="small">(+'+Math.round((relicMult()-1)*100)+'% к доходу)</span></span><span class="small">легий: '+S.prest+'</span></div>';
+ out+='<div class="row"><span>За сезон: <b>'+Math.floor(S.earned)+'</b>💰</span>'
+  +(can?'<button class="buy" data-act="prest">В легию! +'+nw+'🌟</button>':'<span class="small">нужно 1 000 000💰 за сезон</span>')+'</div>';
+ return out;
+}
+function dailyHtml(){
+ var st=S.daily.streak;
+ if(S.daily.claimed){
+  return '<div class="row"><span>🎁 Ежедневка забрана — приходи завтра!</span><b>серия: '+st+'🔥</b></div>';
+ }
+ return '<div class="row"><span>🎁 Забрать награду <span class="small">(серия '+(st+1)+', до ×2)</span></span><button class="buy" data-act="daily">Забрать</button></div>';
+}
+function questsHtml(){
+ var out='',i,k;
+ for(i=0;i<QK.length;i++){
+  k=QK[i];
+  var done=S.qd[k]===true;
+  out+='<div class="row"><span>'+QS[k].t+' <span class="small">('+Math.min(S.q[k],QS[k].g)+'/'+QS[k].g+')</span></span>'+(done?'<b>✅</b>':'<b>+'+QS[k].c+'💰</b>')+'</div>';
+ }
+ return out;
+}
+function achHtml(){
+ var out='',i,got=0;
+ for(i=0;i<ACH.length;i++){ if(S.ach[ACH[i].id]===true){ got++; } }
+ out+='<div class="row"><span>🏆 Открыто</span><b>'+got+'/'+ACH.length+'</b></div>';
+ for(i=0;i<ACH.length;i++){
+  var ok1=S.ach[ACH[i].id]===true;
+  out+='<div class="row"><span>'+(ok1?'✅':'○')+' '+ACH[i].n+'</span></div>';
+ }
+ return out;
+}
+function bonusHtml(){
+ var out='', t=now();
+ var bOn=S.boost&&t<S.boost.until;
+ var n=(S.boost.day===dayKey(t))?S.boost.n:0;
+ if(bOn){
+  out+='<div class="row"><span>💰 ×2 доход</span><b>ещё '+Math.ceil((S.boost.until-t)/1000)+'с</b></div>';
+ } else if(n<BOOST_MAX){
+  out+='<div class="row"><span>💰 ×2 доход на 30 минут <span class="small">('+(BOOST_MAX-n)+' сегодня)</span></span><button class="buy" data-act="ad" data-id="boost">📺</button></div>';
+ }
+ out+='<div class="row"><span>🥚 Бесплатное яйцо</span><button class="buy" data-act="ad" data-id="egg">📺</button></div>';
+ out+='<div class="row"><span>⏩ Доход за 1 час сразу</span><button class="buy" data-act="ad" data-id="hour">📺</button></div>';
+ return out;
+}
+function iapHtml(){
+ var out='',i,id,own;
+ for(i=0;i<IAPL.length;i++){
+  id=IAPL[i]; own=S.iap[id]===true;
+  out+='<div class="row"><span>'+IAPN[id].n+'<br><span class="small">'+IAPN[id].d+'</span></span>'
+   +(own?'<b>✅</b>':'<button class="buy" data-act="buy" data-id="'+id+'">Купить'+(tgDetect()?' '+TGP[id]+'⭐':'')+'</button>')+'</div>';
+ }
+ return out;
+}
+function render(){
+ var el=function(id){ return (typeof document!=='undefined')?document.getElementById(id):null; };
+ var e;
+ e=el('coins'); if(e){ e.textContent=Math.floor(S.coins); }
+ e=el('rate'); if(e){ e.textContent=Math.floor(rate()); }
+ e=el('bigBtn'); if(e){ e.textContent='🥚 ВЗЯТЬ ЯЙЦО — '+eggCost()+'💰'; }
+ e=el('selInfo'); if(e){ e.innerHTML=selHtml(); }
+ e=el('board'); if(e){ e.innerHTML=boardHtml(); }
+ e=el('shop'); if(e){ e.innerHTML=shopHtml(); }
+ e=el('stats'); if(e){ e.innerHTML=statsHtml(); }
+ e=el('legend'); if(e){ e.innerHTML=legendHtml(); }
+ e=el('lvl'); if(e){ e.textContent=S.lvl; }
+ e=el('daily'); if(e){ e.innerHTML=dailyHtml(); }
+ e=el('quests'); if(e){ e.innerHTML=questsHtml(); }
+ e=el('ach'); if(e){ e.innerHTML=achHtml(); }
+ e=el('bonus'); if(e){ e.innerHTML=bonusHtml(); }
+ e=el('iap'); if(e){ e.innerHTML=iapHtml(); }
+ e=el('xpromo'); if(e){ e.innerHTML=xpHtml(); }
+}
+
+function actRaw(name,val){
+ if(name==='egg'){ return eggTake(); }
+ if(name==='cell'){ return cellTap(+val); }
+ if(name==='sellSel'){ return sellSel(); }
+ if(name==='ext'){ return buyExt(); }
+ if(name==='daily'){ return doDaily(); }
+ if(name==='reset'){ return doReset(); }
+ if(name==='prest'){ return doPrestige(); }
+ if(name==='buy'){ if(tgDetect()){ return tgBuy(val); } return yaBuy(val); }
+ if(name==='xp'){ return xpOpen(+val); }
+ if(name==='ad'){
+  if(VK.ready){ return vkShowAd(val); }
+  if(YA.ready){ return yaShowAd(val); }
+  return grantAd(val);
+ }
+}
+function act(name,val){
+ var r=actRaw(name,val);
+ if(achCheck()){ save(); render(); }
+ return r;
+}
+
+function wire(){
+ if(typeof document==='undefined'||typeof document.addEventListener!=='function'){ return; }
+ document.addEventListener('click',function(ev){
+  var el=(ev&&ev.target)||null, a=null;
+  while(el&&!a){ a=(el.dataset&&el.dataset.act)||null; if(a){ break; } el=el.parentNode; }
+  if(!a){ return; }
+  var id=(el.dataset&&el.dataset.id!==undefined)?el.dataset.id:undefined;
+  act(a,id);
+ });
+}
+function boot(){ load(); render(); if(vkDetect()){ vkInit(); } if(yaDetect()){ yaInit(); } if(tgDetect()){ tgInit(); } wire(); }
+boot();
+if(typeof setInterval!=='undefined'){ TPI=setInterval(function(){ TPS++; sync(); if(TPS%40===0){ save(); } },TPS); }
+
+globalThis.DN=function(){ return {
+ VER:VER, S:function(){ return S; }, act:act, actRaw:actRaw, save:save, load:load, sync:sync, render:render,
+ DRG:DRG, EXT:EXT, MAXT:MAXT, CELLS:CELLS, COLS:COLS, ROWS_MAX:ROWS_MAX,
+ eggCost:eggCost, sellVal:sellVal, unlockN:unlockN, freeCell:freeCell, rate:rate,
+ eggTake:eggTake, cellTap:cellTap, sellSel:sellSel, buyExt:buyExt, doReset:doReset,
+ newState:newState, sanitize:sanitize, now:now,
+ SEL:function(){ return SEL; }, setSel:function(v){ SEL=v; },
+ LASTRESET:function(){ return LASTRESET; }, LASTS:function(){ return LASTS; },
+ toastNow:function(){ return TOAST; },
+ boardHtml:boardHtml, shopHtml:shopHtml, statsHtml:statsHtml, selHtml:selHtml,
+ bonusHtml:bonusHtml, iapHtml:iapHtml,
+ grantAd:grantAd,grantIap:grantIap,noAds:noAds,interstit:interstit,yaBuy:yaBuy,yaBanner:yaBanner,
+ yaShowAd:yaShowAd,vkShowAd:vkShowAd,
+ yaDetect:yaDetect,yaInit:yaInit,yaSdkReady:yaSdkReady,yaCloudLoad:yaCloudLoad,yaCloudSave:yaCloudSave,
+ vkDetect:vkDetect,vkInit:vkInit,vkCloudLoad:vkCloudLoad,vkCloudSave:vkCloudSave,
+ tgDetect:tgDetect,tgInit:tgInit,tg:function(){ return TG; },tgBuy:tgBuy,TGI:TGI,TGP:TGP,XPROMO:XPROMO,XP_SELF:XP_SELF,
+ xpList:xpList,xpOpen:xpOpen,xpTgOpen:xpTgOpen,xpHtml:xpHtml,
+ VK:function(){ return VK; },YA:function(){ return YA; },FS:function(){ return FS; },
+ IAPL:IAPL,IAPN:IAPN,
+ boostMult:boostMult,iapMult:iapMult,incMult:incMult,dayKey:dayKey,
+ relicMult:relicMult,doPrestige:doPrestige,LASTPREST:function(){ return LASTPREST; },
+ PREST_MIN:PREST_MIN,GOLD_P:GOLD_P,legendHtml:legendHtml,placeEgg:placeEgg,
+ xpToNext:xpToNext,checkLvl:checkLvl,qProg:qProg,achCheck:achCheck,checkDaily:checkDaily,
+ doDaily:doDaily,QS:QS,ACH:ACH,QK:QK,cntAll:cntAll
+}; };
+</script>
+</body>
+</html>
